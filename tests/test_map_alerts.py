@@ -9,9 +9,10 @@ from typing import Any
 import pytest
 
 from peco import AlertResults, BadJSONError, HttpError, PecoOutageApi
-from peco.const import SCHEDULED_ALERT_DATA_URL, SCHEDULED_ALERTS_URL
+from peco.const import API_URL, SCHEDULED_ALERT_DATA_URL, SCHEDULED_ALERTS_URL
 
 # Trimmed from the live responses of 2026-11-28, while PECO showed a banner.
+ALERT_DEPLOYMENT_ID = "f1a6a906-401b-448d-ad50-365ea46dfa18"
 ALERT_ID = "6efaeb59-ac02-4b1f-b3ff-9ed0ab7213c0"
 CONTENT = (
     "<p>\u200bPECO crews are working around the clock to restore service."
@@ -36,6 +37,12 @@ def _alert(**changes: Any) -> dict[str, Any]:
 def _listing(*alerts: dict[str, Any]) -> dict[str, Any]:
     return {"_embedded": {"scheduledAlertResourceList": list(alerts)}}
 
+
+def _current_state(alert_deployment_id: str | None) -> dict[str, Any]:
+    return {"controlCenter": {"alertDeploymentId": alert_deployment_id}}
+
+
+BANNER_STATE = _current_state(ALERT_DEPLOYMENT_ID)
 
 ALERT_DATA = {
     "data": [
@@ -82,6 +89,7 @@ def test_active_banner() -> None:
     """The active banner's title and plain-text content are returned."""
     result, session = _get_alerts(
         {
+            API_URL: (200, BANNER_STATE),
             SCHEDULED_ALERTS_URL: (200, _listing(_alert())),
             SCHEDULED_ALERT_DATA_URL.format(ALERT_ID): (200, ALERT_DATA),
         },
@@ -93,9 +101,21 @@ def test_active_banner() -> None:
         "We thank you for your patience."
     )
     assert session.requested == [
+        API_URL,
         SCHEDULED_ALERTS_URL,
         SCHEDULED_ALERT_DATA_URL.format(ALERT_ID),
     ]
+
+
+def test_no_alert_deployment() -> None:
+    """With no alert deployment, no alert requests are made.
+
+    This is the outage map's normal state between storms; the scheduled alerts
+    endpoint then answers 400 Bad Request, so it must not be called.
+    """
+    result, session = _get_alerts({API_URL: (200, _current_state(None))})
+    assert result == AlertResults(alert_content="", alert_title="")
+    assert session.requested == [API_URL]
 
 
 @pytest.mark.parametrize(
@@ -110,10 +130,12 @@ def test_active_banner() -> None:
     ids=["no-embedded", "empty", "archived", "not-started", "ended"],
 )
 def test_no_active_banner(listing: dict[str, Any]) -> None:
-    """No active banner gives a blank alert, without asking for alert text."""
-    result, session = _get_alerts({SCHEDULED_ALERTS_URL: (200, listing)})
+    """No active scheduled alert gives a blank alert, without asking for text."""
+    result, session = _get_alerts(
+        {API_URL: (200, BANNER_STATE), SCHEDULED_ALERTS_URL: (200, listing)},
+    )
     assert result == AlertResults(alert_content="", alert_title="")
-    assert session.requested == [SCHEDULED_ALERTS_URL]
+    assert session.requested == [API_URL, SCHEDULED_ALERTS_URL]
 
 
 def test_banner_with_end_time_in_future() -> None:
@@ -121,6 +143,7 @@ def test_banner_with_end_time_in_future() -> None:
     later = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
     result, _ = _get_alerts(
         {
+            API_URL: (200, BANNER_STATE),
             SCHEDULED_ALERTS_URL: (200, _listing(_alert(endTime=later))),
             SCHEDULED_ALERT_DATA_URL.format(ALERT_ID): (200, ALERT_DATA),
         },
@@ -131,7 +154,12 @@ def test_banner_with_end_time_in_future() -> None:
 def test_http_error() -> None:
     """A bad status from the alert list raises HttpError."""
     with pytest.raises(HttpError):
-        _get_alerts({SCHEDULED_ALERTS_URL: (401, {"status": 401})})
+        _get_alerts(
+            {
+                API_URL: (200, BANNER_STATE),
+                SCHEDULED_ALERTS_URL: (400, {"status": 400}),
+            },
+        )
 
 
 def test_alert_data_missing() -> None:
@@ -139,6 +167,7 @@ def test_alert_data_missing() -> None:
     with pytest.raises(BadJSONError):
         _get_alerts(
             {
+                API_URL: (200, BANNER_STATE),
                 SCHEDULED_ALERTS_URL: (200, _listing(_alert())),
                 SCHEDULED_ALERT_DATA_URL.format(ALERT_ID): (200, {"data": []}),
             },

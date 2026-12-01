@@ -200,29 +200,41 @@ class PecoOutageApi:
     ) -> AlertResults:
         """Get the alert (banner) that shows on the outage map.
 
-        This reads the banner the way the outage map itself does: the list of
-        scheduled alerts for the map's view, then the text of the active one.
+        This reads the banner the way the outage map itself does: when the
+        map's current state has an alert deployment, the list of scheduled
+        alerts for the map's view, then the text of the active one.
         """
-        data = await self.get_request(SCHEDULED_ALERTS_URL, websession)
+        data = await self.get_request(API_URL, websession)
 
-        alerts: list[dict[str, Any]] = data.get("_embedded", {}).get(
+        try:
+            alert_deployment_id: str = data["controlCenter"]["alertDeploymentId"]
+        except KeyError as err:
+            raise BadJSONError from err
+
+        if alert_deployment_id is None:
+            # No alert. The map makes no alert requests in this case, and the
+            # scheduled alerts endpoint answers 400 Bad Request.
+            return AlertResults(alert_content="", alert_title="")
+
+        data1 = await self.get_request(SCHEDULED_ALERTS_URL, websession)
+
+        alerts: list[dict[str, Any]] = data1.get("_embedded", {}).get(
             "scheduledAlertResourceList",
             [],
         )
         active = [alert for alert in alerts if _alert_is_active(alert)]
         if not active:
-            # No alert
             return AlertResults(alert_content="", alert_title="")
 
         # There is usually only one alert; the map shows the first.
         # If anyone sees more than one alert, please open an issue.
-        data1 = await self.get_request(
+        data2 = await self.get_request(
             SCHEDULED_ALERT_DATA_URL.format(active[0]["id"]),
             websession,
         )
 
         try:
-            alert = data1["data"][0]
+            alert = data2["data"][0]
         except (KeyError, IndexError) as err:
             raise BadJSONError from err
 
