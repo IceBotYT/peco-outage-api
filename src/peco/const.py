@@ -17,7 +17,8 @@ PRECHECK_URL: Final = (
     "https://secure.peco.com/.euapi/mobile/custom/anon/PECO/outage/precheck"
 )
 PING_URL: Final = "https://secure.peco.com/.euapi/mobile/custom/anon/PECO/outage/ping"
-ALERTS_URL: Final = "https://kubra.io/stormcenter/api/v1/stormcenters/39e6d9f3-fdea-4539-848f-b8631945da6f/alerts/deployed?id={}&viewId=74de8a50-3f45-4f6a-9483-fd618bb9165d"
+SCHEDULED_ALERTS_URL: Final = "https://kubra.io/stormcenter/api/v1/stormcenters/39e6d9f3-fdea-4539-848f-b8631945da6f/alerts/scheduledAlerts?viewId=74de8a50-3f45-4f6a-9483-fd618bb9165d"
+SCHEDULED_ALERT_DATA_URL: Final = "https://kubra.io/stormcenter/api/v1/stormcenters/39e6d9f3-fdea-4539-848f-b8631945da6f/alerts/scheduledAlertData?deployedAlertId={}"
 TAG_RE: Final = re.compile(r"<[^>]+>")
 LOGGER: Final = logging.getLogger(__package__)
 STATUS_OK: Final = 200

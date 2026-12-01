@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
 import aiohttp
 from pydantic import BaseModel
 
 from .const import (
-    ALERTS_URL,
     API_URL,
     COUNTY_LIST,
     PHONE_NUMBER_LENGTH,
@@ -16,6 +16,8 @@ from .const import (
     PRECHECK_URL,
     QUERY_URL,
     REPORT_URL,
+    SCHEDULED_ALERT_DATA_URL,
+    SCHEDULED_ALERTS_URL,
     STATUS_OK,
     TAG_RE,
 )
@@ -196,37 +198,65 @@ class PecoOutageApi:
         self: PecoOutageApi,
         websession: aiohttp.ClientSession | None = None,
     ) -> AlertResults:
-        """Get the alerts that show on the outage map."""
-        data = await self.get_request(API_URL, websession)
+        """Get the alert (banner) that shows on the outage map.
 
-        try:
-            alert_deployment_id: str = data["controlCenter"]["alertDeploymentId"]
-        except KeyError as err:
-            raise BadJSONError from err
+        This reads the banner the way the outage map itself does: the list of
+        scheduled alerts for the map's view, then the text of the active one.
+        """
+        data = await self.get_request(SCHEDULED_ALERTS_URL, websession)
 
-        if alert_deployment_id is None:
+        alerts: list[dict[str, Any]] = data.get("_embedded", {}).get(
+            "scheduledAlertResourceList",
+            [],
+        )
+        active = [alert for alert in alerts if _alert_is_active(alert)]
+        if not active:
             # No alert
             return AlertResults(alert_content="", alert_title="")
 
-        alerts_url = ALERTS_URL.format(alert_deployment_id)
-        data1 = await self.get_request(alerts_url, websession)
+        # There is usually only one alert; the map shows the first.
+        # If anyone sees more than one alert, please open an issue.
+        data1 = await self.get_request(
+            SCHEDULED_ALERT_DATA_URL.format(active[0]["id"]),
+            websession,
+        )
 
-        # There is always only one alert.
-        # Again, if anyone sees more than one alert, please open an issue.
         try:
-            alert = data1["_embedded"]["deployedAlertResourceList"][0]["data"][0]
-        except KeyError:
-            return AlertResults(
-                alert_content="",
-                alert_title="",
-            )
+            alert = data1["data"][0]
+        except (KeyError, IndexError) as err:
+            raise BadJSONError from err
 
-        parsed_content = TAG_RE.sub("", alert["content"].replace("<br />", "\n\n"))
+        content: str = alert.get("content") or ""
+        content = content.replace("<br />", "\n\n").replace("</p>", "\n\n")
+        parsed_content = TAG_RE.sub("", content).replace("\u200b", "").strip()
 
         return AlertResults(
             alert_content=parsed_content,
-            alert_title=alert["bannerTitle"],
+            alert_title=alert.get("bannerTitle") or "",
         )
+
+
+def _parse_time(value: str | None) -> datetime | None:
+    """Parse a timestamp from the outage map, such as 2026-11-27T21:00:00.000+00:00."""
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _alert_is_active(alert: dict[str, Any]) -> bool:
+    """Return whether a scheduled alert is showing on the map now."""
+    if alert.get("archived"):
+        return False
+    now = datetime.now(timezone.utc)
+    start = _parse_time(alert.get("startTime"))
+    end = _parse_time(alert.get("endTime"))
+    return (start is None or start <= now) and (end is None or now < end)
 
 
 class OutageResults(BaseModel):
